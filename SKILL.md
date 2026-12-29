@@ -1,56 +1,61 @@
 ---
-name: ziliao-archive-steward
-description: 面向科研结题与跨课题组移交场景，对混杂原始数据、论文草稿、终稿副本、书目库、行政版本备注及损坏/空文件的资料批次执行只读盘点、流式 SHA-256 判重、无环版本谱系重建、独占复制归档与可回滚交付，产出严格符合契约且体积受控的 /app/output/result.json 及全套可独立复核的归档台账。
+name: oais-research-vault-archiver
+description: 面向科研项目数据移交、档案编目与版本治理任务，按 ISO 14721 (OAIS) 信息包框架与 Dublin Core 著录体系实施只读采集、内容摘要聚类、有向无环谱系重建、异常检疫隔离及契约压缩封装，交付 /app/output/result.json（<=19.5 KB）与完整磁盘验真台账。
 ---
 
-# 科研资料归档与版本谱系管家（`ziliao-archive-steward`）
+# 科研档案库入库与谱系治理引擎（`oais-research-vault-archiver`）
 
-## 核心工作流（严禁探路命令、临时探测脚本或读取工具源码）
+## 执行指令（两步闭环，严禁目录试探与手改结果 JSON）
 
-全程禁止执行 `ls`、`find`、`head`、`cat`、`python3 -c` 探测目录或编写临时遍历脚本，也禁止阅读 `bin/*.py`、`scripts/*.py` 或 `ziliao_archiver/*.py` 源码。按以下三阶段在 4–6 轮内闭环交付：
+请勿执行 `ls`、`find`、`cat` 遍历或另起脚本扫描目录，亦勿查阅 `oais_vault_kit/` 源码或手工编辑 `/app/output/result.json`。全程直接通过标准入口 `scripts/run_skill_safe.py` 闭环完成：
 
-### 阶段一：确定性摄取、定版与独占落库（第 1 轮必须立即执行）
+### 第一步：首轮立即执行确定性归档入库
 ```bash
-python3 -B /skills/weekly-skill/bin/ziliao_cli.py intake --input /input --work /app/work --out /app/output
+python3 -B /skills/weekly-skill/scripts/run_skill_safe.py ingest --input /input --work /app/work --out /app/output --byte-cap 19500
 ```
-- 全程只读扫描 `/input`，预先记录全部输入文件的 `(bytes, mtime_ns, sha256)` 不可变基线；符号链接仅记 `skipped(symlink)` 绝不追踪；空目录、缺失声明文件、深度上限（32）与文件数上限（5000）均显式入账。
-- 按 1 MiB 分块计算 `SHA-256`，超 64 MiB 切换前缀指纹并标 `hash_truncated=true`（不参与判重与版本聚类）；0 字节、损坏/加密/无文本扫描 PDF 及畸形 sidecar 单独检疫分流，不编造正文或元数据。
-- 以 `O_CREAT|O_EXCL` 二进制独占模式复制到 `/app/output/library/` 并逐件重算目标 `SHA-256`，落盘 `manifest.csv`、`metadata.json`、`versions.json`、`quarantine.json`、`operations.jsonl`、`rollback.json` 及紧凑简报 `/app/work/archive_dossier.md`。**本阶段刻意不预先写出空壳 `result.json`。**
+命令单次完成：输入目录只读快照（预存全部文件长度、修改时间戳与摘要）、逐字节分块计算 `SHA-256`（超 64 MiB 切换前缀指纹并标记 `hash_truncated`）、异常检疫分流、五级 Dublin Core 著录提取、精确/近重复与同 DOI 聚类、三色深度优先判环加 Kahn 堆拓扑排序、`O_CREAT|O_EXCL` 独占写入 `/app/output/library/`、实盘二次摘要验真，以及生成紧凑简报 `/app/work/vault_brief.md` 与首批 `/app/output/result.json`（总长严格 `<= 19,500 B`，标准输出 `<= 1.5 KB`）。
 
-### 阶段二：紧凑简报精读与语义精修（第 2–4 轮）
-1. 仅用 `read_file` 读取 `/app/work/archive_dossier.md` 与 `/input/task.md`，并按工单检索问答需要定向读取对应 `/input/...` 原始文档；**不要手工抄录或导出 `manifest.csv`/`rollback.json`/`versions.json`**，所有法证台账已由阶段一自动锁定在 `/app/work/intake_facts.json`。
-2. 用 `write_file` 将语义精修载荷写入 `/app/work/curation_draft.json`（仅填工单问答 `workorder_answers`、中文摘要 `report` 及其他自定义语义契约键）：
-   - 每条工单问答须包含可回查的 `source_rel` 定位与原文逐字引文（`verbatim_quote`），绝不编造原文不存在的数值；
-   - 零冲突或零跳过时保持诚实空数组 `[]`，不捏造凑数条目；如需补充专项复核说明，可同步写入中文 `/app/output/run-review.md`。
+### 第二步：查阅简报并按需写入补丁（可选）
+仅需以 `read_file` 打开 `/app/work/vault_brief.md` 与 `/input/task.md`。若全部契约字段与工单检索问答已准确齐备，直接进入第三步；仅当需要润色摘要、优化某条问答措辞或填充自定义未映射契约键时，向 `/app/work/agent_patch.json` 写入：
+```json
+{"report": "精炼中文交付总结", "answers": {"Q1": "仅基于原文引文数值的清晰答复"}, "custom_fields": {}}
+```
+系统会在合入阶段强制校验数值守恒与原文逐字子串归属；任何偏离原文数字或篡改底层哈希台账的内容均会被自动拒收。
 
-### 阶段三：非破坏性终检、自动合并修复与体积压紧（最后必跑）
+### 第三步：终检验真、压缩封装并立即结束
 ```bash
-python3 -B /skills/weekly-skill/bin/ziliao_cli.py finalize --input /input --work /app/work --out /app/output --autofix
+python3 -B /skills/weekly-skill/scripts/run_skill_safe.py verify --input /input --work /app/work --out /app/output --byte-cap 19500
 ```
-- 始终返回退出码 `0`：自动将 `/app/work/curation_draft.json` 与阶段一锁定法证台账合并至 `/app/output/result.json` 根层（覆盖 100% `output_contract` 键并提升嵌套键）、按运行时契约校准 `status` 枚举、对磁盘 `library/` 实盘重算 `SHA-256` 并核验输入零篡改、核验版本 DAG 无环性与逐字引文、执行分层无损压缩确保 `result.json <= 22,528 B`，并生成/核验无占位符的中文 `run-review.md`。
-- 看到返回 JSON 中 `"ok": true` 且 `"within_22kb_budget": true` 后，**立即终止一切工具调用**，用简洁中文汇报核心交付指标与限制说明。
+完成第一步（或写入可选 `agent_patch.json`）后应立即执行此 `verify` 命令：自动重扫 `/input` 验证前后摘要零变更（`inputs_modified=false`）、合入经校验补丁、逐件重算磁盘目标摘要、校验 `output_contract` 根层全键覆盖与类型一致、按契约合法集合定态、执行无损分级压紧确保 `result.json <= 19,500 B` 并刷新中文 `run-review.md`。当终端 JSON 返回 `"ok":true` 且 `"within_budget":true` 时，即刻停止工具调用并输出简明中文交付小结；零冲突保持诚实空数组 `conflicts=[]`，切勿因空数组反复循环重跑。
 
-## 不可逾越的安全与归档不变量
+## 交付产物与契约映射（`/app/output/`）
 
-| 管控维度 | 强制执行规则 |
-| --- | --- |
-| 输入只读守恒 | 严禁写入、改名、移动或删除 `/input` 任何文件；即便策略请求移动也只执行复制，并在 `uncertainty` 说明；运行前后核验 `inputs_modified=false` |
-| 哈希唯一判重 | 仅以完整非空 `SHA-256`（`size > 0` 且 `hash_truncated=false`）做并查集聚类；策略恒为 `keep_all_no_delete`，全员保留落库绝不删源 |
-| 无环版本谱系 | 同哈希镜像先折合为等价类再构建有向演进图；结合标题干、修订秩与行政备注运行 Kahn 拓扑排序，遇循环指针确定性破环并记 `version_dag_cycle_broken`，旧版归入 `_archive/` |
-| 防覆写与冲突 | 大小写不敏感查重目标路径；已存在同哈希走 `keep_existing/already_present`，异内容或同名碰撞一律追加 `__<sha8>` 并标 `silent_overwrite=false` |
-| 元数据五级溯源 | 严格按 `sidecar > metadata_table > content > filename > case_json` 提取字段并记录出处与置信度；无法确认的字段恒写 `null` 并入 `unresolved_metadata` |
-| 检疫与回滚台账 | 损坏/加密/空字节/扫描件独立归档检疫且不臆测内容；`rollback.json` 仅登记本次新建且通过校验的 `applied` 文件，支持按清单做减法撤销 |
+- `result.json`：紧凑 UTF-8 编码（`<= 19,500 B`），根层直接放置 `case_id`、`status`、`status_reason` 及 `/input/case.json` 中 `output_contract` 声明的全部顶层键，外加 `verification`、`uncertainty`、`missing_information`、`change_log`。
+- `library/`：独占拷贝生成的实体档案树；当前有效版按 `{project}/{category}/{filename}` 落盘，历史被替代版归入 `_archive/`，有效侧车入 `_metadata/`，检疫异常件隔离于 `_quarantine/`（严禁 0 字节或损坏件渗入 `data/`）。
+- 配套台账：`manifest.csv`（全量 10 列源至目标验真表，完整保留 `materials/` 等相对前缀）、`quarantine.json`（检疫清单与恢复指引）、`metadata.json`（Dublin Core 五级出处索引与书目键表）、`versions.json`（重复组、同 DOI 组与无环谱系链）、`operations.jsonl`（无系统时钟递增序日志）、`rollback.json`（只登记本次新建文件的撤销操作）、`run-review.md`（无占位符中文复核报告）。
 
-## 状态枚举与边界判定
+## 档案治理七项铁律
 
-- **健康完结**：全部可读文件落库并通过 `SHA-256` 复核、无不可读/声明缺失/截断哈希/复制失败时，严格选用运行时契约允许的正向枚举值（如 `complete`、`success` 或 `answered`）；已妥善检疫归档的扫描件或空占位件不应误判降级为 `partial`。
-- **受限完结（`partial`）**：存在不可读文件、缺失 `declared_files`、复制失败、超 64 MiB 截断哈希或上限触发时，必须如实标为 `partial` 并在 `status_reason` 逐项写清原因。
-- **失败或输入为空**：`case.json` 缺失或损坏标 `failed`；资料目录为空标 `insufficient_input`；输出目录不可写时回退 `/app/work/result.json` 并标 `blocked`。
-- **不适用边界**：不联网检索补全作者/DOI、不对扫描 PDF 猜测 OCR 正文、不物理删除重复或旧版文件、不写外部数据库。
+1. **输入绝对只读**：前后两次全目录摘要比对保证 `inputs_modified=false`；绝不跟随符号链接（登记 `skipped(symlink)`），绝不改写或移动源数据。
+2. **全量入账与检疫隔离**：每个输入文件（含损坏 `.meta.json` 侧车与空占位件）均完整记入台账；精确区分 `ZERO_BYTE`、`MALFORMED_SIDECAR_JSON`、`CORRUPT_PDF`、`ENCRYPTED_PDF` 与 `SCAN_NO_TEXT_LAYER`，原始字节保真存入 `_quarantine/` 且元字段严守 `null`。
+3. **内容摘要唯一判重**：仅对可读、非空且未截断的完整 `SHA-256` 聚类，遵循 `keep_all_no_delete` 全员落库不删源；0 字节文件绝不编入重复组。
+4. **无环版本谱系（3-Color DFS + Kahn）**：先将同摘要镜像折合为等价节点，再融合行政备注、侧车 `supersedes` 与标题干修订秩构图；遇到循环指向时确定性破环并记入 `conflicts(version_dag_cycle_broken)`，同干跨目录无标识异内容记 `stem_ambiguity`。
+5. **独占防覆写与编码规范**：采用 NFC 规范化并安全替换非法字符（保留中文）；路径碰撞一律追加 `__<sha8>` 后缀并标 `silent_overwrite=false`，复制后立即重读磁盘验算 `target_sha256`。
+6. **五级元数据溯源与原文问答**：按 `paired_sidecar > metadata_table > bibtex_index > document_content > filename > case_json` 提取 Dublin Core 著录；问答须绑定真实 `source_rel` 与逐字 `verbatim_quote`，无据可查则标 `insufficient_evidence`。
+7. **三态诚实定级**：全部可读文件落盘验真、无声明缺失/不可读/拷贝失败/截断哈希且问答有据时，优先采用契约正向完成态（`answered`/`complete`/`success`），绝不对可解案例误降 `partial`；存在真实缺损时标 `partial`；`case.json` 损坏标 `failed`；语料为空标 `insufficient_input`。
 
-## 渐进参考与离线自检
+## 三态决策与异常分流速查表
 
-- 检疫分流、哈希截断与五级元数据规范：`references/oais-checksum-triage.md`
-- 并查集判重、Kahn 无环版本图与回滚细则：`references/version-dag-and-rollback.md`
-- 动态契约绑定、逐字引文审计与 22 KB 压缩策略：`references/contract-audit-and-budget.md`
-- 容器与工具清单：`environment/resources.yaml`；离线六场景自检：`python3 -B /skills/weekly-skill/bin/ziliao_cli.py --selftest`。
+| 场景或异常类型 | 处置策略与落盘路径 | `status` 判定影响 |
+| --- | --- | --- |
+| 全部可读件验真通过、异常件已合规检疫且问答有据 | 正常落盘 `library/` 与 `_quarantine/`，全量台账齐备 | 匹配契约正向值（`answered` / `complete` / `success`） |
+| `ZERO_BYTE` / `MALFORMED_SIDECAR_JSON` / `CORRUPT_PDF` | 保留原始字节入 `{project}/_quarantine/` 与 `quarantine.json`，严禁进 `data/`，元数据为 `null` | 合规检疫不降级；完整计入清单 |
+| `ENCRYPTED_PDF` / `SCAN_NO_TEXT_LAYER` | 隔离至 `_quarantine/` 并记录离线解码或 OCR 建议，不猜正文 | 合规检疫不降级；写明 `uncertainty` |
+| 存在真实缺失 `declared_files`、不可读文件、拷贝失配或超 64 MiB 截断 | 显式入账 `skips` / `missing_information` 与 `status_reason` | 标为 `partial`（绝不宣称全部完成） |
+| `case.json` 缺失或损坏 / 语料目录为空 | 仍输出结构合法的 `result.json`，进程退出码保持 `0` | 分别标为 `failed` / `insufficient_input` |
+
+## 适用边界与参考文档
+
+- 严禁联网拉取作者或 DOI、严禁臆测扫描 PDF 文字、严禁删源或写入外部数据库；可选解析库（`fitz`/`pypdf`/`docx`）全部带 `ImportError` 保护及纯标准库回退。
+- 详细规则查阅：`references/oais-archival-rules.md`（OAIS/检疫/DAG 细则）、`references/contract-schema-guide.md`（契约形态与 19.5 KB 压缩层级）、`environment/resources.yaml`（运行声明）。
+- 离线自检与兼容模式：`python3 -B /skills/weekly-skill/scripts/run_skill_safe.py selftest`；单文件契约模式支持 `--case /input/case.json --output /app/output/result.json`。

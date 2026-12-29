@@ -1,63 +1,51 @@
-# Runtime and container resource declaration for ziliao-archive-steward
-package:
-  name: ziliao-archive-steward
-  version: 2.1.0
-  entrypoint: SKILL.md
-  locale: zh-CN
+skill:
+  name: oais-research-vault-archiver
+  version: 1.0.0
+  entry: SKILL.md
+  standard: "OAIS ISO 14721 + Dublin Core"
 
-container_environment:
+runtime:
   python: ">=3.10"
-  stdlib_first: true
-  network_access: false
-  deterministic_execution: true
-  preinstalled_capabilities:
-    - scientific-python
-    - pdf-text-tool
-    - pdf-render-tool
-    - ocr-tool
-    - office-renderer
-    - font-discovery
+  stdlib_only_core: true
+  network: false
+  deterministic: true
   guarded_optional_imports:
     - fitz
     - pypdf
     - docx
-    - openpyxl
 
-commands:
-  stage1_intake: "python3 -B /skills/weekly-skill/bin/ziliao_cli.py intake --input /input --work /app/work --out /app/output"
-  stage3_finalize: "python3 -B /skills/weekly-skill/bin/ziliao_cli.py finalize --input /input --work /app/work --out /app/output --autofix"
-  offline_selftest: "python3 -B /skills/weekly-skill/bin/ziliao_cli.py --selftest"
-  smoke_wrapper: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py --case <case.json> --output <result.json>"
+entrypoints:
+  cli: scripts/run_skill_safe.py
+  library_package: oais_vault_kit
+  commands:
+    ingest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py ingest --input /input --work /app/work --out /app/output --byte-cap 19500"
+    verify: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py verify --input /input --work /app/work --out /app/output --byte-cap 19500"
+    selftest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py selftest"
+    smoke: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py --case /input/case.json --output /app/output/result.json"
 
-sandbox_io:
-  input_root: /input
-  work_root: /app/work
-  output_root: /app/output
-  primary_deliverables:
-    - result.json
-    - run-review.md
-  companion_artifacts:
+modules:
+  - oais_vault_kit/__init__.py
+  - oais_vault_kit/sip_scanner.py
+  - oais_vault_kit/version_dag.py
+  - oais_vault_kit/quarantine_gate.py
+  - oais_vault_kit/aip_manifest_builder.py
+
+references:
+  - references/oais-archival-rules.md
+  - references/contract-schema-guide.md
+
+deliverables:
+  root_json: /app/output/result.json
+  byte_cap: 19500
+  artifacts:
     - library/
     - manifest.csv
+    - quarantine.json
     - metadata.json
     - versions.json
-    - quarantine.json
     - operations.jsonl
     - rollback.json
-
-bundled_layout:
-  modules:
-    - ziliao_archiver/__init__.py
-    - ziliao_archiver/scanner_codec.py
-    - ziliao_archiver/lineage_resolver.py
-    - ziliao_archiver/archive_materializer.py
-    - ziliao_archiver/contract_finalizer.py
-    - bin/ziliao_cli.py
-    - scripts/run_skill_safe.py
-  references:
-    - references/oais-checksum-triage.md
-    - references/version-dag-and-rollback.md
-    - references/contract-audit-and-budget.md
-  samples:
-    - samples/stellar_spectroscopy_vault/case.json
-    - samples/stellar_spectroscopy_vault/task.md
+    - run-review.md
+  work_files:
+    - /app/work/vault_brief.md
+    - /app/work/agent_patch.json

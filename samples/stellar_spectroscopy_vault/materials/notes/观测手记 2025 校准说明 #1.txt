@@ -1,9 +1,0 @@
-标题: ExoTransit2025 观测交接与行政版本备注
-作者: Wei Li
-年份: 2025
-项目: ExoTransit2025
-仪器: HIRES-Keck-I
-
-1. 版本替代关系：2025_Li_KeplerTransit_v2_final.md supersedes 2025_Li_KeplerTransit_v1_draft.md，定稿已完成碘池零点校准并将有效历元数从 28 个扩增至 42 个。
-2. 镜像备份核验：kepler_transit_backup_alias.md alias_of 2025_Li_KeplerTransit_v2_final.md，属于天文台本地磁盘镜像副本，归档时按 keep_all_no_delete 全员保留，严禁删除任何一方。
-3. 异常导出说明：empty_flux_export.csv 为传输中断遗留的 0 字节文件，broken_calib.meta.json 为截断损坏的 JSON 侧车，两者须分流至检疫区保留原始字节，不得臆测元数据。
