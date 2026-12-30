@@ -1,0 +1,43 @@
+{
+  "case_id": "demo-synchrotron-xanes-12doc-2026",
+  "title": "Synchrotron BL14W1 Fe K-edge XANES 12-Document Handover Demo (Illustrative Only)",
+  "project": "SynchrotronXANES2026",
+  "instrument": "BL14W1-SSRF-Si111",
+  "metadata": {
+    "project": "SynchrotronXANES2026",
+    "instrument": "BL14W1-SSRF-Si111"
+  },
+  "required_metadata": ["title", "authors", "year"],
+  "materials": ["materials"],
+  "aliases": {
+    "fe_xanes_beamline_backup.md": "materials/manuscripts/2026_Zhao_FeKedgeXANES_final.md"
+  },
+  "declared_files": [
+    "materials/manuscripts/2026_Zhao_FeKedgeXANES_final.md",
+    "materials/spectra/fe_kedge_normalized.csv",
+    "materials/references/xanes_beamline_refs.bib"
+  ],
+  "policy": {
+    "mode": "copy",
+    "target_template": "{project}/{category}/{filename}",
+    "archive_template": "{project}/_archive/{category}/{filename}",
+    "sidecar_template": "{project}/_metadata/{filename}",
+    "quarantine_template": "{project}/_quarantine/{filename}"
+  },
+  "output_contract": {
+    "case_id": "string",
+    "status": "one of complete, partial, failed, insufficient_input",
+    "files": "array of all 12 inventoried files with sha256, bytes, and permissions",
+    "manifest": "array of source-to-target archival records with verified target_sha256",
+    "duplicates": "array of exact SHA-256 duplicate groups (keep_all_no_delete)",
+    "versions": "array of acyclic version chains with diff evidence",
+    "conflicts": "array of stem_ambiguity and target_collision records (silent_overwrite=false)",
+    "skips": "array of skipped or invalid sidecar records",
+    "quarantine_recovery": "object detailing quarantine triage and offline recovery guidance",
+    "workorder_answers": "array of 3 grounded answers with source_rel and verbatim_quote",
+    "rollback_manifest": "object with inputs_modified=false, created_files, and undo_operations",
+    "evidence": "object summarizing SHA-256 verification and source immutability",
+    "state": "array describing the materialized library/ directory tree",
+    "report": "concise Chinese archival handover summary"
+  }
+}

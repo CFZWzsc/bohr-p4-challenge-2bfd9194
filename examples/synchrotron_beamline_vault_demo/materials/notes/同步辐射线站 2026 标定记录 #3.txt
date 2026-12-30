@@ -1,0 +1,9 @@
+标题: BL14W1 线站 2026 批次交接与标定记录
+作者: 赵梦; 乔睿
+年份: 2026
+仪器: BL14W1-SSRF-Si111
+
+1. 版本演化记录：2026_Zhao_FeKedgeXANES_v2_rev1.md supersedes 2026_Zhao_FeKedgeXANES_v1_draft.md，且 2026_Zhao_FeKedgeXANES_final.md supersedes 2026_Zhao_FeKedgeXANES_v2_rev1.md。
+2. 镜像归档约定：fe_xanes_beamline_backup.md alias_of 2026_Zhao_FeKedgeXANES_final.md，二者字节完全一致，归档遵循 keep_all_no_delete 策略全部保留落库，不得删除副本。
+3. 异常说明：empty_detector_dump.csv 为束流中断产生的零字节空文件，corrupt_shutter.meta.json 为未闭合 JSON 侧车，二者均须隔离至 _quarantine/ 并保留原始字节，绝不进入 data/ 目录。
+4. 命名冲突备注：shift_a/beamline_log.md 与 shift_b/beamline_log.md 内容独立且无修订标记，归档时须记入 stem_ambiguity 并以 __<sha8> 尾缀分别保留，禁止静默覆盖。

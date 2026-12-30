@@ -1,8 +1,8 @@
 skill:
-  name: oais-research-vault-archiver
-  version: 1.0.0
+  name: research-archive-lineage-steward
+  version: 2.0.0
   entry: SKILL.md
-  standard: "OAIS ISO 14721 + Dublin Core"
+  standard: "OAIS ISO 14721 + Dublin Core + 3-Color DFS/Kahn DAG"
 
 runtime:
   python: ">=3.10"
@@ -16,23 +16,30 @@ runtime:
 
 entrypoints:
   cli: scripts/run_skill_safe.py
-  library_package: oais_vault_kit
+  library_package: archival_steward
   commands:
     ingest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py ingest --input /input --work /app/work --out /app/output --byte-cap 19500"
     verify: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py verify --input /input --work /app/work --out /app/output --byte-cap 19500"
+    check: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py check --result /app/output/result.json --input /input --materials /input/materials"
     selftest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py selftest"
     smoke: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py --case /input/case.json --output /app/output/result.json"
 
 modules:
-  - oais_vault_kit/__init__.py
-  - oais_vault_kit/sip_scanner.py
-  - oais_vault_kit/version_dag.py
-  - oais_vault_kit/quarantine_gate.py
-  - oais_vault_kit/aip_manifest_builder.py
+  - archival_steward/__init__.py
+  - archival_steward/corpus_ledger.py
+  - archival_steward/lineage_engine.py
+  - archival_steward/vault_writer.py
+  - archival_steward/contract_sealer.py
 
 references:
-  - references/oais-archival-rules.md
-  - references/contract-schema-guide.md
+  - references/archival-ingest-and-lineage.md
+  - references/contract-fidelity-and-budget.md
+  - references/quality-audit-and-recovery.md
+
+examples:
+  - examples/walkthrough-example.md
+  - examples/synchrotron_beamline_vault_demo/case.json
+  - examples/synchrotron_beamline_vault_demo/task.md
 
 deliverables:
   root_json: /app/output/result.json
