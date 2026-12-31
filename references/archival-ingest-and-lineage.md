@@ -24,7 +24,7 @@
 | `MALFORMED_SIDECAR_JSON` | `.meta.json` 语法破损或根节点非对象 | `{project}/_quarantine/` | 记 `skips(invalid_sidecar_json)`；原字节留存供离线修复，不猜缺损字段 |
 | `CORRUPT_PDF` | 缺少 `%PDF-` 魔数或缺少 `endobj`/`%%EOF` 结构 | `{project}/_quarantine/` | 原字节隔离，元数据守 `null`，提示重新获取合法 PDF |
 | `ENCRYPTED_PDF` | 检测到 `/Encrypt` 字典或解析器报告加密 | `{project}/_quarantine/` | 不猜测口令或正文，提示离线授权解密后再建索引 |
-| `SCAN_NO_TEXT_LAYER` | 合法 PDF 但可抽取字母/汉字少于 15 字符 | `{project}/_quarantine/` | 禁止臆测扫描内容，提示离线授权 OCR |
+| `SCAN_NO_TEXT_LAYER` | 合法 PDF 但可抽取字母/汉字少于 15 字符 | `{project}/_quarantine/` | 禁止臆测扫描内容，原字节隔离并附离线授权 OCR 指引；合规检疫不误将健康归档降为 `partial` |
 | `UNREADABLE_FILE` | 操作系统读权限异常或文件被锁定 | 不落库 (`skipped_unreadable`) | 仍入 `inventory`（`sha256=null`, `readable=false`）并记 `skips(unreadable)`，降 `partial` |
 | `HASH_TRUNCATED` | 体积超 64 MiB 仅计算前缀摘要 | 按正常类别归档 | 标 `hash_truncated=true`，源与目标按同一 64 MiB 前缀复核，不参与判重/版本，降 `partial` |
 
@@ -49,7 +49,7 @@
 - **精确判重**：仅针对 `readable=true`、`bytes>0`、`hash_truncated=false` 的完整 `SHA-256` 分组；`canonical` 取路径字典序第一项，计算 `reclaimable_bytes = bytes * (count - 1)`，策略恒为 `action=keep_all_no_delete`，重复成员全部各自落库。
 - **标题干 (`stem_key`) 与完整修订秩**：先对文件名去后缀并做 Unicode NFC，识别括号副本 `(N)`，保留四位年份（如 `2026`）不作删减，剥离修订标记后按小写空格拼接。修订秩由低到高排列：`draft/初稿/草稿 (-100)` < `old/旧版/backup/备份 (-50)` < `无标记 (0)` < `copyN/(N)/副本N (10,N)` < `vN/verN/versionN/版本N (20,N,M)` < `revN/revisionN/rN/修订N (40,N)` < `rcN (60,N)` < `new/新版 (500)` < `vN_final (900,N,M)` < `final/accepted/定稿/终稿/最终 (1000)`。
 - **五条件版本链判定与例外**：折叠同摘要镜像至 `canonical` 后，自动基于标题干成链须同时满足：① 同 `stem_key`；② 同扩展名；③ >=2 成员；④ >=2 个不同 `SHA-256`；⑤ 至少 1 个成员含显式修订标记（例外：所有成员位于同一目录且仅大小写或 NFC 形式不同，可归入版本链）。若同 `stem_key`、跨目录、异哈希且无修订标记与行政备注，严禁强行连边，须记入 `conflicts(type=stem_ambiguity, silent_overwrite=false)`。
-- **有向无环图求解（3 色 DFS + Kahn）**：边权重优先级为 `3`（`administrative_notes` / 文本 `supersedes`/`替代` / 侧车 `supersedes`） > `2`（标题干修订秩） > `1`（同 DOI 文稿修订秩）。构图后以三色 DFS 检测环路并按最低权重确定性移除回边（记 `conflicts(version_dag_cycle_broken)`），再以 Kahn 最小堆拓扑排序确认 `dag_acyclic=true`，末位汇点为 `current`，其余成员归入 `{project}/_archive/{category}/` 并附字节/行级/数值变更摘要。
+- **对称关系与有向边严格分离（3 色 DFS + Kahn）**：精确重复组以及侧车、`case.json` 或手记中声明的 `alias_of`/`duplicate_of`/`mirror_of`/`same_as`/`identical_to` 全部独立归入 `symmetric_relations`（标记 `symmetric=true, excluded_from_directed_dag=true`），**绝不注入有向版本图**，彻底避免重复副本与双向别名制造伪环。有向边仅采纳 `supersedes`/`derived_from`/`replaces`/修订秩/同 DOI 演化边（权重优先级 `3` 显式备注与侧车 > `2` 标题干修订秩 > `1` 同 DOI 修订秩），经 3 色 DFS 按最低权重与逆修订秩确定性拆环（记 `conflicts(version_dag_cycle_broken)`），再以 Kahn 最小堆拓扑排序确认 `dag_acyclic=true`，末位汇点为 `current`，其余归入 `{project}/_archive/{category}/`。
 
 ## 5. 目标模板、独占写入与多级防碰撞
 

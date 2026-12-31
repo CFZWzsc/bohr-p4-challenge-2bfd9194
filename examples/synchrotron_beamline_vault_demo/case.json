@@ -26,7 +26,7 @@
   },
   "output_contract": {
     "case_id": "string",
-    "status": "one of complete, partial, failed, insufficient_input",
+    "status": "one of completed, answered, partial, failed, insufficient_input",
     "files": "array of all 12 inventoried files with sha256, bytes, and permissions",
     "manifest": "array of source-to-target archival records with verified target_sha256",
     "duplicates": "array of exact SHA-256 duplicate groups (keep_all_no_delete)",

@@ -14,7 +14,7 @@ from .corpus_ledger import CorpusInventory, InventoryEntry
 
 FILE_REF_PATTERN = r"[A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_.\-\u4e00-\u9fff]*\.[A-Za-z0-9]{1,8}"
 EDGE_FWD_EXPR = re.compile(
-    rf"({FILE_REF_PATTERN})\s+(?:supersedes|replaces|obsoletes|替代|取代)\s+({FILE_REF_PATTERN})",
+    rf"({FILE_REF_PATTERN})\s+(?:supersedes|replaces|obsoletes|derived[_\s]+from|based[_\s]+on|替代|取代|衍生自|派生自)\s+({FILE_REF_PATTERN})",
     re.I,
 )
 EDGE_REV_EXPR = re.compile(
@@ -25,6 +25,17 @@ ALIAS_EXPR = re.compile(
     rf"({FILE_REF_PATTERN})\s+(?:alias[_\s]*of|is[_\s]+an?[_\s]+alias[_\s]+of|mirror[_\s]*of|镜像别名|别名指向)\s+({FILE_REF_PATTERN})",
     re.I,
 )
+DUPLICATE_OF_EXPR = re.compile(
+    rf"({FILE_REF_PATTERN})\s+(?:duplicate[_\s]*of|is[_\s]+a[_\s]+duplicate[_\s]+of|identical[_\s]+to|same[_\s]+as|完全重复于|副本对应)\s+({FILE_REF_PATTERN})",
+    re.I,
+)
+SYMMETRIC_RELATION_KINDS = frozenset({
+    "alias_of", "duplicate_of", "mirror_of", "same_as", "identical_to",
+    "exact_duplicate", "duplicate", "alias", "mirror",
+})
+DIRECTED_RELATION_KINDS = frozenset({
+    "", "supersedes", "replaces", "obsoletes", "derived_from", "updates", "revises", "previous_version",
+})
 DATA_NUM_EXPR = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![A-Za-z0-9_])")
 SHINGLE_TOK_EXPR = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]")
 
@@ -47,6 +58,7 @@ class LineageSummary:
     doi_duplicates: list[dict[str, Any]] = field(default_factory=list)
     near_duplicates: list[dict[str, Any]] = field(default_factory=list)
     version_chains: list[dict[str, Any]] = field(default_factory=list)
+    symmetric_relations: list[dict[str, Any]] = field(default_factory=list)
     superseded_paths: set[str] = field(default_factory=set)
     resolved_aliases: list[dict[str, Any]] = field(default_factory=list)
     missing_declared: list[dict[str, Any]] = field(default_factory=list)
@@ -234,22 +246,66 @@ class LineageGraphEngine:
                     })
         return doi_groups, near_list
 
-    def _gather_lineage_edges(self, canon_map: dict[str, str]) -> tuple[list[DirectedLink], list[dict[str, Any]]]:
+    def _gather_lineage_edges(
+        self,
+        canon_map: dict[str, str],
+        duplicates: list[dict[str, Any]],
+        resolved_aliases: list[dict[str, Any]],
+    ) -> tuple[list[DirectedLink], list[dict[str, Any]], list[dict[str, Any]]]:
         links: dict[tuple[str, str], DirectedLink] = {}
         conflicts: list[dict[str, Any]] = []
+        sym_records: list[dict[str, Any]] = []
+        sym_seen: set[tuple[str, str, str]] = set()
+        sym_pairs: set[frozenset[str]] = set()
+
+        def _record_symmetric(a_rel: str, b_rel: str, relation: str, basis: str) -> None:
+            if not a_rel or not b_rel or a_rel == b_rel:
+                return
+            lo, hi = sorted((a_rel, b_rel))
+            key = (relation, lo, hi)
+            sym_pairs.add(frozenset({a_rel, b_rel}))
+            sym_pairs.add(frozenset({canon_map.get(a_rel, a_rel), canon_map.get(b_rel, b_rel)}))
+            if key not in sym_seen:
+                sym_seen.add(key)
+                sym_records.append({
+                    "relation": relation,
+                    "members": [lo, hi],
+                    "symmetric": True,
+                    "excluded_from_directed_dag": True,
+                    "basis": basis,
+                })
+
+        for g in duplicates:
+            members = g.get("members") or []
+            if len(members) >= 2:
+                leader = members[0]
+                for other in members[1:]:
+                    _record_symmetric(leader, other, "duplicate_of", f"exact_sha256:{g['group_id']}")
+
+        for al in resolved_aliases:
+            a_ref = str(al.get("alias") or "")
+            t_ref = str(al.get("canonical_target") or "")
+            a_res = self._resolve_ref(a_ref)
+            if a_res and t_ref:
+                _record_symmetric(a_res, t_ref, "alias_of", "declared_alias")
 
         def _put(old_rel: str, new_rel: str, basis: str, weight: int) -> None:
             u = canon_map.get(old_rel, old_rel)
             v = canon_map.get(new_rel, new_rel)
             if u == v:
                 return
+            if frozenset({old_rel, new_rel}) in sym_pairs or frozenset({u, v}) in sym_pairs:
+                return
+            if self._by_rel[u].is_sidecar or self._by_rel[v].is_sidecar:
+                return
             existing = links.get((u, v))
             if existing is None or weight > existing.weight:
                 links[(u, v)] = DirectedLink(src_older=u, dst_newer=v, evidence_basis=basis, weight=weight)
 
-        # Tier 3 (highest): explicit administrative/version notes + task.md + document notes + sidecar supersedes
+        # Harvest all symmetric relations BEFORE constructing directed edges so aliases/duplicates never create false cycles
         text_sources: list[tuple[str, str]] = []
-        for field_key in ("administrative_notes", "version_notes", "notes"):
+        directed_json_notes: list[tuple[str, str, str]] = []
+        for field_key in ("administrative_notes", "version_notes", "notes", "relations", "lineage_relations"):
             raw = self.inventory.case_obj.get(field_key)
             if isinstance(raw, str) and raw.strip():
                 text_sources.append((f"case.json:{field_key}", raw))
@@ -258,14 +314,25 @@ class LineageGraphEngine:
                     if isinstance(item, str) and item.strip():
                         text_sources.append((f"case.json:{field_key}", item))
                     elif isinstance(item, dict):
-                        sup = item.get("supersedes") or item.get("replaces") or item.get("from")
-                        cur = item.get("file") or item.get("current") or item.get("to") or item.get("newer")
-                        if isinstance(sup, str) and isinstance(cur, str):
-                            u_r = self._resolve_ref(sup)
-                            v_r = self._resolve_ref(cur)
-                            if u_r and v_r:
-                                _put(u_r, v_r, "administrative_note_json", 3)
-                        elif isinstance(item.get("note"), str):
+                        rel_kind = str(item.get("relation") or item.get("type") or item.get("edge_type") or "").strip().lower()
+                        if rel_kind in SYMMETRIC_RELATION_KINDS:
+                            lhs = item.get("from") or item.get("source") or item.get("alias") or item.get("a") or item.get("file")
+                            rhs = item.get("to") or item.get("target") or item.get("canonical") or item.get("b") or item.get("other")
+                            if isinstance(lhs, str) and isinstance(rhs, str):
+                                lr = self._resolve_ref(lhs)
+                                rr = self._resolve_ref(rhs)
+                                if lr and rr:
+                                    _record_symmetric(lr, rr, rel_kind, f"case.json:{field_key}")
+                            continue
+                        if rel_kind in DIRECTED_RELATION_KINDS:
+                            sup = item.get("supersedes") or item.get("replaces") or item.get("derived_from") or item.get("from")
+                            cur = item.get("file") or item.get("current") or item.get("to") or item.get("newer")
+                            if isinstance(sup, str) and isinstance(cur, str):
+                                u_r = self._resolve_ref(sup)
+                                v_r = self._resolve_ref(cur)
+                                if u_r and v_r:
+                                    directed_json_notes.append((u_r, v_r, f"administrative_note_json:{rel_kind or 'supersedes'}"))
+                        if isinstance(item.get("note"), str):
                             text_sources.append((f"case.json:{field_key}", item["note"]))
 
         if self.inventory.task_text:
@@ -274,6 +341,32 @@ class LineageGraphEngine:
         for ent in self.inventory.entries:
             if ent.readable and ent.extracted_text and not ent.needs_quarantine:
                 text_sources.append((ent.source_rel, ent.extracted_text))
+            if ent.is_sidecar:
+                continue
+            for sym_kind, sym_ref in ent.declared_symmetric:
+                s_r = self._resolve_ref(sym_ref)
+                if s_r:
+                    _record_symmetric(ent.source_rel, s_r, sym_kind, "sidecar_symmetric")
+
+        for origin, content in text_sources:
+            for m in ALIAS_EXPR.finditer(content):
+                a_r = self._resolve_ref(m.group(1))
+                b_r = self._resolve_ref(m.group(2))
+                if a_r and b_r:
+                    _record_symmetric(a_r, b_r, "alias_of", f"explicit_symmetric:{origin}")
+            for m in DUPLICATE_OF_EXPR.finditer(content):
+                a_r = self._resolve_ref(m.group(1))
+                b_r = self._resolve_ref(m.group(2))
+                if a_r and b_r:
+                    _record_symmetric(a_r, b_r, "duplicate_of", f"explicit_symmetric:{origin}")
+
+        # Tier 3 (highest): explicit directed supersedes / derived_from edges (symmetric pairs excluded)
+        for u_r, v_r, basis_lbl in directed_json_notes:
+            _put(u_r, v_r, basis_lbl, 3)
+
+        for ent in self.inventory.entries:
+            if ent.is_sidecar:
+                continue
             for sup_ref in ent.declared_supersedes:
                 u_r = self._resolve_ref(sup_ref)
                 if u_r:
@@ -349,12 +442,13 @@ class LineageGraphEngine:
                 if prev_e.revision_rank < next_e.revision_rank:
                     _put(prev_e.source_rel, next_e.source_rel, "shared_doi_revision", 1)
 
-        return list(links.values()), conflicts
+        return list(links.values()), conflicts, sym_records
 
     @staticmethod
     def _enforce_acyclic_dag(
         nodes: list[str],
         links: list[DirectedLink],
+        ranks: dict[str, tuple[int, int, int]] | None = None,
     ) -> tuple[list[DirectedLink], list[dict[str, Any]], list[str], bool]:
         active_edges: dict[tuple[str, str], DirectedLink] = {(lk.src_older, lk.dst_newer): lk for lk in links}
         cycle_conflicts: list[dict[str, Any]] = []
@@ -398,9 +492,16 @@ class LineageGraphEngine:
             if not found:
                 break
 
+            rank_map = ranks or {}
             weakest = min(
                 cycle_edges,
-                key=lambda e: (active_edges[e].weight, (-1 if e[0] > e[1] else 0), e[0], e[1]),
+                key=lambda e: (
+                    active_edges[e].weight,
+                    0 if rank_map.get(e[0], (0, 0, 0)) > rank_map.get(e[1], (0, 0, 0)) else 1,
+                    -1 if e[0] > e[1] else 0,
+                    e[0],
+                    e[1],
+                ),
             )
             dropped = active_edges.pop(weakest)
             cycle_conflicts.append({
@@ -464,10 +565,11 @@ class LineageGraphEngine:
         duplicates, canon_map, canon_members = self._group_exact_hashes()
         resolved_aliases, missing_declared = self._reconcile_aliases_and_declared()
         doi_dups, near_dups = self._find_doi_and_near_duplicates(canon_map)
-        raw_links, stem_conflicts = self._gather_lineage_edges(canon_map)
+        raw_links, stem_conflicts, sym_relations = self._gather_lineage_edges(canon_map, duplicates, resolved_aliases)
 
         graph_nodes = sorted({lk.src_older for lk in raw_links} | {lk.dst_newer for lk in raw_links})
-        clean_links, cycle_conflicts, topo, acyclic = self._enforce_acyclic_dag(graph_nodes, raw_links)
+        rank_lookup = {e.source_rel: e.revision_rank for e in self.inventory.entries}
+        clean_links, cycle_conflicts, topo, acyclic = self._enforce_acyclic_dag(graph_nodes, raw_links, ranks=rank_lookup)
 
         undirected: dict[str, set[str]] = defaultdict(set)
         for lk in clean_links:
@@ -519,6 +621,7 @@ class LineageGraphEngine:
                 "ext": self._by_rel[current_head].ext,
                 "members": comp,
                 "current": current_head,
+                "current_sha256": self._by_rel[current_head].sha256,
                 "superseded": older_nodes,
                 "distinct_sha256": distinct_shas,
                 "exact_mirrors": mirrors,
@@ -532,6 +635,7 @@ class LineageGraphEngine:
             doi_duplicates=doi_dups,
             near_duplicates=near_dups,
             version_chains=chains,
+            symmetric_relations=sym_relations,
             superseded_paths=superseded_all,
             resolved_aliases=resolved_aliases,
             missing_declared=missing_declared,

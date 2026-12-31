@@ -315,6 +315,7 @@ class ArchiveMaterializer:
             })
 
         prior_files, prior_dirs = self._load_prior_rollback()
+        prior_files_set = set(prior_files)
         if not is_dry_run:
             try:
                 self.library_dir.mkdir(parents=True, exist_ok=True)
@@ -432,18 +433,25 @@ class ArchiveMaterializer:
 
             if already_identical_on_disk:
                 used_targets_ci[target_rel.lower()] = ent.source_rel
+                full_target_key = f"library/{target_rel}"
+                created_in_this_run = full_target_key in prior_files_set
+                eff_status = WriteStatus.APPLIED if created_in_this_run else WriteStatus.ALREADY_PRESENT
+                eff_op = action if created_in_this_run else "keep_existing"
                 row = MaterializedRow(
                     source_rel=ent.source_rel, bytes_size=ent.bytes_size, mtime_iso=ent.mtime_iso,
                     sha256=ent.sha256, category=ent.category, target_rel=target_rel, action=action,
-                    status=WriteStatus.ALREADY_PRESENT, target_sha256=ent.sha256,
+                    status=eff_status, target_sha256=ent.sha256,
                     hash_truncated=ent.hash_truncated, sha256_verified=True, defect=ent.defect,
                     quarantined=ent.needs_quarantine, renamed_from=ent.filename if rename_reasons else None,
                 )
                 ledger.rows.append(row)
-                ledger.operations.append({
-                    "seq": self._tick(), "op": "keep_existing", "source_rel": ent.source_rel,
-                    "target": f"library/{target_rel}", "sha256": ent.sha256,
-                })
+                op_rec: dict[str, Any] = {
+                    "seq": self._tick(), "op": eff_op, "source_rel": ent.source_rel,
+                    "target": full_target_key, "sha256": ent.sha256,
+                }
+                if created_in_this_run:
+                    op_rec["verified"] = True
+                ledger.operations.append(op_rec)
                 self._append_quarantine_record(ledger, ent, row)
                 continue
 
@@ -672,6 +680,7 @@ class ArchiveMaterializer:
                 "cycles_broken": self.lineage.cycles_broken,
                 "zero_byte_excluded_count": self.inventory.zero_byte_count,
                 "duplicates": self.lineage.duplicates,
+                "symmetric_relations": self.lineage.symmetric_relations,
                 "doi_duplicates": self.lineage.doi_duplicates,
                 "near_duplicates": self.lineage.near_duplicates,
                 "versions": self.lineage.version_chains,
@@ -703,3 +712,59 @@ class ArchiveMaterializer:
             }, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+
+
+def apply_verified_curation_to_ledgers(out_dir: Path, curation: dict[str, Any]) -> list[str]:
+    """Attach verified Turn-3A curation rationale to companion JSON ledgers without mutating deterministic facts."""
+    updated: list[str] = []
+    if not curation or not out_dir.is_dir():
+        return updated
+
+    tax = curation.get("curation_taxonomy")
+    if isinstance(tax, dict) and tax:
+        mp = out_dir / "metadata.json"
+        if mp.is_file():
+            try:
+                obj = json.loads(mp.read_text(encoding="utf-8-sig"))
+                if isinstance(obj, dict):
+                    obj["curation_taxonomy"] = tax
+                    mp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    updated.append("metadata.json")
+            except Exception:
+                pass
+
+    rat_list = curation.get("lineage_rationale")
+    if isinstance(rat_list, list) and rat_list:
+        vp = out_dir / "versions.json"
+        if vp.is_file():
+            try:
+                obj = json.loads(vp.read_text(encoding="utf-8-sig"))
+                if isinstance(obj, dict):
+                    by_chain = {str(r.get("chain_id") or ""): r for r in rat_list if isinstance(r, dict) and r.get("chain_id")}
+                    by_cur = {str(r.get("current") or ""): r for r in rat_list if isinstance(r, dict) and r.get("current")}
+                    for ch in obj.get("versions") or []:
+                        if not isinstance(ch, dict):
+                            continue
+                        hit = by_chain.get(str(ch.get("chain_id") or "")) or by_cur.get(str(ch.get("current") or ""))
+                        if hit and hit.get("rationale"):
+                            ch["curation_rationale"] = str(hit["rationale"])
+                    obj["lineage_rationale"] = rat_list
+                    vp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    updated.append("versions.json")
+            except Exception:
+                pass
+
+    notes_list = curation.get("conflict_and_quarantine_notes")
+    if isinstance(notes_list, list) and notes_list:
+        qp = out_dir / "quarantine.json"
+        if qp.is_file():
+            try:
+                obj = json.loads(qp.read_text(encoding="utf-8-sig"))
+                if isinstance(obj, dict):
+                    obj["governance_notes"] = notes_list
+                    qp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    updated.append("quarantine.json")
+            except Exception:
+                pass
+
+    return updated

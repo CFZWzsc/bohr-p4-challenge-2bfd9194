@@ -1,8 +1,8 @@
 skill:
   name: research-archive-lineage-steward
-  version: 2.0.0
+  version: 4.5.0
   entry: SKILL.md
-  standard: "OAIS ISO 14721 + Dublin Core + 3-Color DFS/Kahn DAG"
+  standard: "OAIS ISO 14721 + Dublin Core + Symmetric/Directed 3-Color DFS/Kahn DAG (Turn-1 Complete 3-Step Workflow)"
 
 runtime:
   python: ">=3.10"
@@ -15,14 +15,16 @@ runtime:
     - docx
 
 entrypoints:
-  cli: scripts/run_skill_safe.py
+  cli: scripts/run_skill.py
   library_package: archival_steward
   commands:
-    ingest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py ingest --input /input --work /app/work --out /app/output --byte-cap 19500"
-    verify: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py verify --input /input --work /app/work --out /app/output --byte-cap 19500"
-    check: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py check --result /app/output/result.json --input /input --materials /input/materials"
-    selftest: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py selftest"
-    smoke: "python3 -B /skills/weekly-skill/scripts/run_skill_safe.py --case /input/case.json --output /app/output/result.json"
+    prepare: "python3 -B /skills/weekly-skill/scripts/run_skill.py prepare --input /input --work /app/work --out /app/output --byte-cap 16500"
+    ingest: "python3 -B /skills/weekly-skill/scripts/run_skill.py ingest --input /input --work /app/work --out /app/output --byte-cap 16500"
+    finalize: "python3 -B /skills/weekly-skill/scripts/run_skill.py finalize --autofix --input /input --work /app/work --out /app/output --byte-cap 16500"
+    verify: "python3 -B /skills/weekly-skill/scripts/run_skill.py verify --autofix --input /input --work /app/work --out /app/output --byte-cap 16500"
+    check: "python3 -B /skills/weekly-skill/scripts/run_skill.py check --result /app/output/result.json --input /input --materials /input/materials"
+    selftest: "python3 -B /skills/weekly-skill/scripts/run_skill.py selftest"
+    smoke: "python3 -B /skills/weekly-skill/scripts/run_skill.py prepare --case /input/case.json --output /app/output"
 
 modules:
   - archival_steward/__init__.py
@@ -43,7 +45,7 @@ examples:
 
 deliverables:
   root_json: /app/output/result.json
-  byte_cap: 19500
+  byte_cap: 16500
   artifacts:
     - library/
     - manifest.csv
@@ -54,5 +56,7 @@ deliverables:
     - rollback.json
     - run-review.md
   work_files:
-    - /app/work/vault_brief.md
-    - /app/work/agent_patch.json
+    - /app/work/vault_dossier_01.md
+    - /app/work/vault_dossier_02.md
+    - /app/work/vault_curate_payload.json
+    - /app/work/vault_archive_report.md

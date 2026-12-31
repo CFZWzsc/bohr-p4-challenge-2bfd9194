@@ -31,7 +31,7 @@ SYSTEM_EXCLUDED_DIRS = frozenset({
 MATERIAL_ROOT_ALIASES = (
     "materials", "input_dir", "data_dir", "files", "materials_dir", "corpus_dir",
 )
-CONTROL_ROOT_FILES = frozenset({"case.json", "task.md"})
+CONTROL_ROOT_FILES = frozenset({"case.json", "input.json", "task.md"})
 TEXT_READABLE_EXTS = frozenset({
     ".md", ".txt", ".csv", ".tsv", ".bib", ".json", ".tex", ".yaml", ".yml",
     ".py", ".r", ".sh", ".sql", ".ris", ".ini", ".cfg", ".toml",
@@ -52,7 +52,7 @@ EXTENSION_TAXONOMY: dict[str, str] = {
 }
 
 DIR_NOTE_MARKERS = ("note", "notes", "log", "logs", "memo", "手记", "记录", "备忘", "笔记")
-DIR_PAPER_MARKERS = ("paper", "papers", "manuscript", "manuscripts", "draft", "drafts", "论文", "文稿")
+DIR_PAPER_MARKERS = ("paper", "papers", "manuscript", "manuscripts", "论文", "文稿")
 DOI_EXPR = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
 YEAR_EXPR = re.compile(r"\b(19\d{2}|20[0-3]\d)\b")
 BIB_BLOCK_EXPR = re.compile(r"@([A-Za-z]+)\s*\{\s*([^,\s]+)\s*,(.*?)\n\s*\}", re.DOTALL)
@@ -236,6 +236,7 @@ class InventoryEntry:
     dublin_core: dict[str, Any] = field(default_factory=dict)
     sidecar_data: dict[str, Any] | None = None
     declared_supersedes: list[str] = field(default_factory=list)
+    declared_symmetric: list[tuple[str, str]] = field(default_factory=list)
     unresolved_fields: list[str] = field(default_factory=list)
     low_confidence_fields: list[str] = field(default_factory=list)
 
@@ -553,12 +554,62 @@ class DocumentCodec:
         return DefectCode.OK, "", text, pages, meta, "stdlib_pdf"
 
 
+def discover_case_location(input_dir: Path, explicit_case: Path | None = None) -> tuple[Path, Path]:
+    """Auto-detect case root and case JSON across all 4 Harbor/Wenyon topologies."""
+    if explicit_case is not None:
+        cp = explicit_case.resolve()
+        return cp.parent, cp
+
+    base = input_dir.resolve() if input_dir.exists() else input_dir
+    for direct_name in ("case.json", "input.json"):
+        cand = base / direct_name
+        if cand.is_file() and not cand.is_symlink():
+            return base, cand
+
+    if base.is_dir():
+        nested_globs = (
+            "environment/cases/*/case.json",
+            "environment/cases/*/input.json",
+            "cases/*/case.json",
+            "cases/*/input.json",
+        )
+        for pat in nested_globs:
+            hits = sorted(p for p in base.glob(pat) if p.is_file() and not p.is_symlink())
+            if hits:
+                return hits[0].parent, hits[0]
+
+        skip_dirs = SYSTEM_EXCLUDED_DIRS | {"materials", "library", "output", "work"}
+        queue: list[tuple[Path, int]] = [(base, 0)]
+        found: list[Path] = []
+        while queue:
+            cur, dep = queue.pop(0)
+            if dep >= 4:
+                continue
+            try:
+                children = sorted(os.scandir(cur), key=lambda e: e.name)
+            except OSError:
+                continue
+            for ch in children:
+                if ch.is_symlink():
+                    continue
+                cp = Path(ch.path)
+                if ch.is_file(follow_symlinks=False) and ch.name in {"case.json", "input.json"}:
+                    found.append(cp)
+                elif ch.is_dir(follow_symlinks=False) and ch.name not in skip_dirs:
+                    queue.append((cp, dep + 1))
+        if found:
+            found.sort(key=lambda p: (len(p.parts), p.as_posix()))
+            return found[0].parent, found[0]
+
+    return base, base / "case.json"
+
+
 class CorpusLedgerBuilder:
     """Deterministic read-only corpus scanner honoring all OAIS and anchor schema rules."""
 
     def __init__(self, input_dir: Path, case_path: Path | None = None, dry_run: bool = False) -> None:
         self.input_dir = input_dir
-        self.case_path = case_path if case_path is not None else (input_dir / "case.json")
+        self.case_root, self.case_path = discover_case_location(input_dir, explicit_case=case_path)
         self.force_dry_run = dry_run
 
     def snapshot_input_tree(self, hash_cap: int = MAX_HASH_WINDOW_BYTES, excluded: frozenset[str] = SYSTEM_EXCLUDED_DIRS) -> SnapshotDigest:
@@ -617,16 +668,24 @@ class CorpusLedgerBuilder:
                 err = f"malformed case.json: {exc}"
 
         task_txt = ""
-        task_p = self.input_dir / "task.md"
-        if task_p.is_file() and not task_p.is_symlink():
-            try:
-                task_txt = task_p.read_text(encoding="utf-8-sig", errors="replace")
-            except OSError:
-                task_txt = ""
+        for task_cand in (self.case_root / "task.md", self.input_dir / "task.md"):
+            if task_cand.is_file() and not task_cand.is_symlink():
+                try:
+                    task_txt = task_cand.read_text(encoding="utf-8-sig", errors="replace")
+                    if task_txt.strip():
+                        break
+                except OSError:
+                    pass
+        if not task_txt.strip() and isinstance(case_obj, dict):
+            for tk in ("task_instruction", "task", "prompt", "instructions"):
+                val = case_obj.get(tk)
+                if isinstance(val, str) and val.strip():
+                    task_txt = val.strip()
+                    break
         return valid, err, case_obj, task_txt
 
     def _resolve_material_roots(self, case_obj: dict[str, Any]) -> list[Path]:
-        if not self.input_dir.is_dir():
+        if not self.input_dir.is_dir() and not self.case_root.is_dir():
             return []
         found: list[Path] = []
         seen: set[Path] = set()
@@ -636,12 +695,14 @@ class CorpusLedgerBuilder:
             if not cleaned:
                 return
             p_raw = Path(cleaned)
-            cand = p_raw if p_raw.is_absolute() else (self.input_dir / cleaned)
-            if cand.exists() and not cand.is_symlink():
-                res = cand.resolve()
-                if res not in seen:
-                    seen.add(res)
-                    found.append(res)
+            cands = [p_raw] if p_raw.is_absolute() else [self.case_root / cleaned, self.input_dir / cleaned]
+            for cand in cands:
+                if cand.exists() and not cand.is_symlink():
+                    res = cand.resolve()
+                    if res not in seen:
+                        seen.add(res)
+                        found.append(res)
+                    break
 
         for alias in MATERIAL_ROOT_ALIASES:
             val = case_obj.get(alias)
@@ -659,11 +720,14 @@ class CorpusLedgerBuilder:
                 break
 
         if not found:
-            default_mat = self.input_dir / "materials"
-            if default_mat.is_dir() and not default_mat.is_symlink():
-                found.append(default_mat.resolve())
-            else:
-                found.append(self.input_dir.resolve())
+            for default_mat in (self.case_root / "materials", self.input_dir / "materials"):
+                if default_mat.is_dir() and not default_mat.is_symlink():
+                    found.append(default_mat.resolve())
+                    break
+        if not found and self.case_root.is_dir():
+            found.append(self.case_root.resolve())
+        elif not found and self.input_dir.is_dir():
+            found.append(self.input_dir.resolve())
         return found
 
     @staticmethod
@@ -691,7 +755,14 @@ class CorpusLedgerBuilder:
                 table[key] = row
                 table.setdefault(Path(key).name.lower(), row)
 
-        for folder in (self.input_dir, self.input_dir / "materials"):
+        seen_folders: set[Path] = set()
+        for folder in (self.case_root, self.case_root / "materials", self.input_dir, self.input_dir / "materials"):
+            if not folder.is_dir():
+                continue
+            rf = folder.resolve()
+            if rf in seen_folders:
+                continue
+            seen_folders.add(rf)
             mj = folder / "metadata.json"
             if mj.is_file() and not mj.is_symlink():
                 try:
@@ -884,6 +955,7 @@ class CorpusLedgerBuilder:
         pre_meta: dict[str, Any] = {}
         sidecar_data: dict[str, Any] | None = None
         supersedes: list[str] = []
+        symmetric_links: list[tuple[str, str]] = []
 
         if size == 0:
             defect = DefectCode.ZERO_BYTE
@@ -900,6 +972,14 @@ class CorpusLedgerBuilder:
                             supersedes.append(sv.strip())
                         elif isinstance(sv, list):
                             supersedes.extend(str(x).strip() for x in sv if str(x).strip())
+                    for sym_k in ("alias_of", "duplicate_of", "mirror_of", "same_as", "identical_to"):
+                        sv = parsed.get(sym_k)
+                        if isinstance(sv, str) and sv.strip():
+                            symmetric_links.append((sym_k, sv.strip()))
+                        elif isinstance(sv, list):
+                            for x in sv:
+                                if isinstance(x, str) and x.strip():
+                                    symmetric_links.append((sym_k, x.strip()))
                 else:
                     defect = DefectCode.MALFORMED_SIDECAR_JSON
                     defect_detail = "Sidecar JSON root is not an object"
@@ -927,7 +1007,8 @@ class CorpusLedgerBuilder:
             category=category, is_sidecar=is_sc, defect=defect, defect_detail=defect_detail,
             extracted_text=text, text_engine=engine, page_count=pages,
             stem_key=stem_key, revision_marker=rev_marker, revision_rank=rev_rank,
-            pre_extracted_meta=pre_meta, sidecar_data=sidecar_data, declared_supersedes=supersedes,
+            pre_extracted_meta=pre_meta, sidecar_data=sidecar_data,
+            declared_supersedes=supersedes, declared_symmetric=symmetric_links,
         )
 
     def build(self) -> CorpusInventory:
@@ -957,14 +1038,18 @@ class CorpusLedgerBuilder:
             )
 
         roots = self._resolve_material_roots(case_obj)
-        base_resolved = self.input_dir.resolve()
+        base_resolved = self.case_root.resolve() if self.case_root.is_dir() else self.input_dir.resolve()
+        input_resolved = self.input_dir.resolve()
         seen_rels: set[str] = set()
 
         def _rel_str(p: Path) -> str:
-            try:
-                return p.resolve(strict=False).relative_to(base_resolved).as_posix()
-            except ValueError:
-                return p.name
+            rp = p.resolve(strict=False)
+            for anchor in (base_resolved, input_resolved):
+                try:
+                    return rp.relative_to(anchor).as_posix()
+                except ValueError:
+                    continue
+            return p.name
 
         def _walk_dir(cur: Path, depth: int) -> None:
             nonlocal cap_triggered
@@ -1011,7 +1096,7 @@ class CorpusLedgerBuilder:
                         uncertainties.append({
                             "kind": "file_cap_reached", "item": rel_f,
                             "detail": f"Scan reached max_files={cfg.max_files}",
-                            "resolution": "Stopped scanning additional files and flagged partial",
+                            "resolution": "Stopped scanning additional files and flagged scan_cap_reached",
                         })
                         return
                     seen_rels.add(rel_f)
@@ -1148,6 +1233,8 @@ class CorpusLedgerBuilder:
                 matched_sidecars.add(paired.source_rel)
                 if paired.declared_supersedes:
                     ent.declared_supersedes.extend(paired.declared_supersedes)
+                if paired.declared_symmetric:
+                    ent.declared_symmetric.extend(paired.declared_symmetric)
 
             sc_map = paired.sidecar_data if (paired and not ent.is_sidecar) else (ent.sidecar_data if ent.is_sidecar else None)
             tbl_map = global_table.get(ent.source_rel.lower()) or global_table.get(ent.filename.lower())

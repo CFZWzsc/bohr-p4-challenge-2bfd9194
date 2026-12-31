@@ -15,7 +15,7 @@
 
 | # | 典型失败症状 | 正确工程处置 |
 | --- | --- | --- |
-| 1 | 仅给分类建议不落库 | 必须实盘生成 `library/` 与 `manifest.csv`；不可写时回退 `/app/work/result.json` 并标 `blocked` |
+| 1 | 仅给分类建议不落库 | 必须实盘生成 `library/` 与 `manifest.csv`；不可写时回退 `/app/work/vault_fallback_result.json` 并标 `blocked` |
 | 2 | 按文件名判断重复或版本 | 重复唯一判据是完整非空 `sha256`；版本链须满足五条件或显式备注，否则记 `stem_ambiguity` |
 | 3 | 同名目标直接覆盖旧稿 | 既有同哈希标 `already_present`；异哈希或遇目录追加 `__<sha8>(_2)` 并标 `silent_overwrite=false` |
 | 4 | 删除重复件或清理旧版本 | 绝不删除；重复组 `keep_all_no_delete` 全员落库，旧版本归入 `{project}/_archive/{category}/` |
@@ -28,8 +28,8 @@
 | 11 | 缺少实体台账或 `run-review.md` 留白 | 保证全部 7 份台账真实存在可打开，`run-review.md` 完整填写命令、计数、PASS/FAIL 表与抽查 |
 | 12 | 把 `dry_run` 计划汇报为已完成 | `mode=dry_run` 时 `applied=false` 且状态降为 `partial`，绝不混淆计划与落盘 |
 | 13 | 提交包夹带缓存、二进制或私密路径 | 仅保留 UTF-8 纯文本资源（`<=50` 文件、`<=2 MB`、无 `__pycache__`/NUL 字节/令牌/宿主机路径） |
-| 14 | 存在未完成或自检失败却写 `complete` | 有真实缺损或自检不通过时如实标 `partial` 并于 `status_reason` 交代原因 |
-| 15 | 临近预算上限仍无结构化交付 | 首轮 `ingest` 一次产出全套基线交付；接近 58 次请求或 800 秒时立刻收敛保存 |
+| 14 | 存在真实运行缺损或自检失败却写 `completed` | 有不可读/超限/拷贝失败/缺文件等真实缺损时如实标 `partial` 并交代 `status_reason`（合规检疫的扫描件不误降级） |
+| 15 | 临近预算上限仍无结构化交付 | 第 1 步 `prepare` 一步落盘完整正向基线与 `vault_*.md` 卷宗，第 3 步 `finalize --autofix` 无损合入并输出 `DONE_STOP_NOW` 收敛 |
 | 16 | 异常路径抛未捕获错误崩溃 | 单文件故障隔离跳过，全局异常兜底写出可解析 `result.json` 并返回退出码 `0` |
 
 ## 3. 独立复核者六步核验流程
